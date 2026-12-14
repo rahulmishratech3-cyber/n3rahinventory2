@@ -37,7 +37,7 @@ jobs:
         run: npm install --legacy-peer-deps --no-audit --no-fund
 
       - name: Install Electron & Electron Builder
-        run: npm install --no-save --legacy-peer-deps --no-audit --no-fund electron electron-builder
+        run: npm install --no-save --legacy-peer-deps --no-audit --no-fund electron electron-builder react-is
 
       - name: Type-check TypeScript
         run: npx tsc --noEmit --noImplicitAny false --skipLibCheck
