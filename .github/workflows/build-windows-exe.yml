@@ -1,0 +1,86 @@
+name: Build Windows EXE
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-windows-exe-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-windows:
+    name: Build Windows Installer & Portable EXE
+    runs-on: windows-latest
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      ELECTRON_BUILDER_ALLOW_UNRESOLVED_DEPENDENCIES: 'true'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22 LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install project dependencies
+        run: npm install --legacy-peer-deps --no-audit --no-fund
+
+      - name: Install Electron & Electron Builder
+        run: npm install --no-save --legacy-peer-deps --no-audit --no-fund electron electron-builder
+
+      - name: Type-check TypeScript
+        run: npx tsc --noEmit --noImplicitAny false --skipLibCheck
+
+      - name: Build frontend and standalone server bundle
+        run: npm run build:desktop
+
+      - name: Package Windows NSIS Installer & Portable EXE
+        run: npx electron-builder --win --publish never
+
+      - name: Verify generated EXE files
+        shell: pwsh
+        run: |
+          $exes = Get-ChildItem -Path "release" -Filter "*.exe" -ErrorAction SilentlyContinue
+          if (-not $exes -or $exes.Count -eq 0) {
+            Write-Error "No .exe files were generated in release/."
+            exit 1
+          }
+          $exes | Format-Table Name, Length -AutoSize
+
+      - name: Upload Windows EXE Installers (Artifact)
+        uses: actions/upload-artifact@v4
+        with:
+          name: N3RAH-BOOK-Windows-EXE
+          path: |
+            release/*.exe
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish GitHub Release on Version Tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $files = (Get-ChildItem -Path "release" -Filter "*.exe").FullName
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag @files --clobber
+          } else {
+            gh release create $tag @files `
+              --title "N3RAH BOOK $tag" `
+              --notes "Windows Installers (.exe) and Android APK for N3RAH BOOK $tag." `
+              --latest
+          }

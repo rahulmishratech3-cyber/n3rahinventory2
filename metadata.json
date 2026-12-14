@@ -1,0 +1,6 @@
+{
+  "name": "N3RAH BOOK — Enterprise Billing & Inventory",
+  "description": "Desktop-grade Indian GST billing, inventory ledger, customer PO dispatch tracking, AI PO email parsing, and PostgreSQL sync suite.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

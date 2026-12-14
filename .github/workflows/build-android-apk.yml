@@ -1,0 +1,134 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-android:
+    name: Build Installable Android APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22 LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Java 21 (for Android Gradle)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Install project dependencies
+        run: npm install --legacy-peer-deps --no-audit --no-fund
+
+      - name: Install Capacitor Android toolchain
+        run: npm install --no-save --legacy-peer-deps --no-audit --no-fund @capacitor/core @capacitor/cli @capacitor/android
+
+      - name: Type-check TypeScript
+        run: npx tsc --noEmit --noImplicitAny false --skipLibCheck
+
+      - name: Build Android standalone web bundle
+        env:
+          VITE_ANDROID_STANDALONE: 'true'
+        run: npm run build
+
+      - name: Generate and configure Capacitor Android project
+        run: |
+          rm -rf android
+          npx cap add android
+          node scripts/setup-android-project.mjs
+          npx cap sync android
+
+      - name: Prepare Android release signing keystore
+        id: keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          KS_PATH="${RUNNER_TEMP}/n3rah-release.jks"
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KS_PATH"
+            echo "N3RAH_KEYSTORE_PATH=$KS_PATH" >> "$GITHUB_ENV"
+            echo "N3RAH_KEYSTORE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "N3RAH_KEY_ALIAS=$ANDROID_KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "N3RAH_KEY_PASSWORD=$ANDROID_KEY_PASSWORD" >> "$GITHUB_ENV"
+          else
+            EPHEMERAL_PW=$(openssl rand -hex 16)
+            keytool -genkeypair -v \
+              -keystore "$KS_PATH" \
+              -alias n3rahbook \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -storepass "$EPHEMERAL_PW" \
+              -keypass "$EPHEMERAL_PW" \
+              -dname "CN=N3RAH BOOK, OU=Mobile, O=N3RAH, L=Pune, ST=MH, C=IN"
+            echo "::add-mask::$EPHEMERAL_PW"
+            echo "N3RAH_KEYSTORE_PATH=$KS_PATH" >> "$GITHUB_ENV"
+            echo "N3RAH_KEYSTORE_PASSWORD=$EPHEMERAL_PW" >> "$GITHUB_ENV"
+            echo "N3RAH_KEY_ALIAS=n3rahbook" >> "$GITHUB_ENV"
+            echo "N3RAH_KEY_PASSWORD=$EPHEMERAL_PW" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build Signed Release APK
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon
+
+      - name: Collect and verify signed APK
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          mkdir -p release-android
+          APK_SRC="android/app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$APK_SRC" ]; then
+            echo "Error: Signed APK not found at $APK_SRC"
+            ls -la android/app/build/outputs/apk/release/ || true
+            exit 1
+          fi
+          cp "$APK_SRC" "release-android/N3RAH-BOOK-v${VERSION}.apk"
+          ls -lh release-android/
+
+      - name: Upload Android APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: N3RAH-BOOK-Android-APK
+          path: release-android/*.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Attach APK to GitHub Release on Version Tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ github.ref_name }}"
+          APK_FILE=$(ls release-android/*.apk | head -n 1)
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK_FILE" --clobber
+          else
+            gh release create "$TAG" "$APK_FILE" \
+              --title "N3RAH BOOK $TAG" \
+              --notes "Installable Android APK for N3RAH BOOK $TAG. Download directly on your Android phone and tap to install." \
+              --latest
+          fi
